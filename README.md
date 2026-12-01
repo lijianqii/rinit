@@ -1247,12 +1247,20 @@ was the plan's original boundary - both are in the extension list (§7.9, §7.7)
 and both are implemented. The table records where the project started, not where
 it ended; this README records the latter.
 
-The earlier 72 h host and 24 h target-guest soaks passed, but they predate the
-current sampler, analyzer and tool fixes. A fresh 24 h guest run and a completed
-72 h host run are required for the next release candidate. CI covers the
-coverage/size gates, the 60 s host soak, the
-initramfs system test, the device-image boot and now the reboot/power-loss
-recovery test. The plan's §0.1 boot and idle-memory targets remain above the
-recorded measurements (`3 520 ms` to first service, `395 ms` of it rinit;
-`2 704 kB` idle); the deviation is accepted above because it is dominated by
-kernel/runtime structure and no safe local optimisation closes it.
+The earlier 72 h host and 24 h target-guest soaks predated the current sampler,
+analyzer and tool fixes. Three runs on the fixed harness have since passed: a
+24 h guest soak on `21367ed` (`SOAK OK` and `Analyzer: OK`, 8,640/8,640
+samples, zero invalid FD samples), a 72 h host soak on `21367ed` (`SOAK OK`,
+259,200/259,200 samples, 2,022,664 churn restarts), and a 24 h
+two-architecture matrix on `8304374` (`soak-matrix: OK`, 1,440/1,440 samples
+and 119/119 feature probes on each architecture). The shipped Rust sources are
+unchanged since `21367ed`; the later commits touch the soak tooling and the
+documentation only, and the exact gate record is in
+[`docs/release.md`](docs/release.md). CI covers the coverage/size gates, the
+60 s host soak, the initramfs system test, the device-image boot and the
+reboot/power-loss recovery test. The plan's §0.1 boot and idle-memory targets
+remain above the recorded measurements (`3 520 ms` to first service, `395 ms`
+of it rinit; `2 704 kB` idle); the deviation is accepted above because it is
+dominated by kernel/runtime structure and no safe local optimisation closes it.
+
+The `0.1.0` release notes are in [`CHANGELOG.md`](CHANGELOG.md).

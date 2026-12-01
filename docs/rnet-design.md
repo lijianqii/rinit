@@ -2,8 +2,10 @@
 
 Status: implemented through P4; P5 release gates are tracked in
 [`docs/release.md`](release.md). The `a62642a` 24 h runner completed, but its
-post-run analyzer rejected invalid FD samples produced by the old sampler. The
-sampler and tool are fixed and a fresh 24 h gate run is required.
+post-run analyzer rejected invalid FD samples produced by the old sampler; the
+sampler and tool were fixed, and the gate runs on the fixed harness have since
+passed (24 h guest and 72 h host on `21367ed`, and the 24 h two-architecture
+matrix with `rnetd` on `8304374`).
 
 This document is the design and task breakdown for `rnet`, a network manager
 for rinit systems, and `rncli`, its control CLI. It records the decisions
@@ -724,5 +726,7 @@ A release candidate is ready only when:
 - **P5:** `make check` and both architecture system tests pass, including the
   rnet runtime, bridge and persistence assertions. The `a62642a` 24 h runner
   completed, but the post-run analyzer rejected invalid FD samples from the old
-  sampler. The sampler and tool are fixed; a fresh 24 h run is required. See
+  sampler. The sampler and tool were fixed; the 24 h guest soak passed on
+  `21367ed` with `Analyzer: OK` (8,640/8,640 samples, zero invalid FD samples)
+  and the two-architecture matrix with `rnetd` passed on `8304374`. See
   `docs/release.md`.
