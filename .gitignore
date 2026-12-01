@@ -1,6 +1,8 @@
 /target
 **/*.rs.bk
 /build
+# Local agent tooling state, not part of the project.
+.commandcode/
 initramfs.cpio.gz
 *.cpio
 *.cpio.gz
