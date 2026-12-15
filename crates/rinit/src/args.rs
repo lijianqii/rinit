@@ -30,6 +30,13 @@ pub struct Config {
     pub show_help: bool,
     /// Skip the first-wave mounts and never reboot (host/dev smoke testing).
     pub skip_mounts: bool,
+    /// Log each boot phase's elapsed time (`--boot-trace`).
+    ///
+    /// The default boot reports only the first service and the target, which
+    /// cannot say whether a slow boot spent its time on mounts, unit parsing,
+    /// logging or a service. This opt-in trace adds those marks; it is off by
+    /// default so a board's console log stays as short as it was.
+    pub boot_trace: bool,
     /// The hardcoded service as an argv vector.
     ///
     /// M1 replaced the single hardcoded service with the unit directory; this
@@ -134,6 +141,7 @@ fn parse_with_default<I: IntoIterator<Item = OsString>>(
         show_version: false,
         show_help: false,
         skip_mounts: false,
+        boot_trace: false,
         service_argv: default_service_argv,
         unit_dir: PathBuf::from(rinit_runtime::DEFAULT_UNIT_DIR),
         default_target: rinit_runtime::DEFAULT_TARGET.to_string(),
@@ -159,6 +167,7 @@ fn parse_with_default<I: IntoIterator<Item = OsString>>(
             "-h" | "--help" => cfg.show_help = true,
             "-V" | "--version" => cfg.show_version = true,
             "--dev" => cfg.skip_mounts = true,
+            "--boot-trace" => cfg.boot_trace = true,
             "--units" => {
                 let value = iter
                     .next()
@@ -427,6 +436,7 @@ Options:
   -V, --version              Show version and exit
       --dev                  Skip mounts, do not reboot, and accept control
                              commands from the invoking user
+      --boot-trace           Log each boot phase's elapsed time
       --units <DIR>          Unit directory (default: /etc/rinit/units)
       --default <TARGET>     Boot target (default: multi-user.target)
       --cgroup-root <DIR>    Mounted cgroup v2 hierarchy for unit limits
@@ -492,6 +502,16 @@ mod tests {
     #[test]
     fn parses_dev_flag() {
         assert!(parse_args(&["--dev"]).expect("parse").skip_mounts);
+    }
+
+    #[test]
+    fn boot_trace_is_off_by_default_and_parsed_when_asked() {
+        assert!(!parse_args(&[]).expect("parse").boot_trace);
+        assert!(parse_args(&["--boot-trace"]).expect("parse").boot_trace);
+        // It is rinit's own flag, not a service argument.
+        let cfg = parse_args(&["--boot-trace", "--test-service", "/bin/true"]).expect("parse");
+        assert!(cfg.boot_trace);
+        assert_eq!(service(&cfg), ["/bin/true"]);
     }
 
     /// `-h` and `-V` may both appear; `main` gives help precedence, so both

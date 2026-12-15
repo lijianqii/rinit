@@ -846,6 +846,7 @@ rinit [OPTIONS] [-- <SERVICE> [ARGS...]]
   -h, --help                 Show help
   -V, --version              Show version
       --dev                  Skip mounts; do not reboot (host/smoke testing)
+      --boot-trace           Log each boot phase's elapsed time
       --units <DIR>          Unit directory (default: /etc/rinit/units)
       --default <TARGET>     Boot target (default: multi-user.target)
       --cgroup-root <DIR>    cgroup v2 hierarchy for unit limits
@@ -876,6 +877,13 @@ keep its level - and the boot - pending indefinitely. When the backstop fires,
 the pending units are failed, the boot ends, and the supervisor takes over, so
 the mutating half of `rctl` becomes available instead of answering "boot is
 still in progress" forever.
+
+`--boot-trace` adds one line per boot phase - first-wave mounts, fstab,
+cgroup, signal setup, the log sink, the unit plan, unit preparation, the
+control socket, the watchdog, the first service and the start of supervision -
+each with the milliseconds since rinit started. It is off by default, so a
+board's console log stays as short as it was; the normal `boot timing:` line is
+unchanged.
 
 `--cgroup-root` exists for a system that mounts the hierarchy somewhere else,
 and it is also the seam the host tests use: pointed at a directory of ordinary

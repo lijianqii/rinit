@@ -67,6 +67,33 @@ const FAST_SHUTDOWN_BUDGET: std::time::Duration = std::time::Duration::from_secs
 /// so the spawn path resets exactly the signals this setup changed.
 const IGNORED_SIGNALS: &[libc::c_int] = rinit_runtime::signals::IGNORED;
 
+/// Opt-in boot phase timings (`--boot-trace`).
+///
+/// The default boot reports only the first service and the target, which
+/// cannot say whether a slow boot spent its time on mounts, unit parsing,
+/// logging or a service. These marks use the same `Instant` the summary does;
+/// they are off by default so a board's console log does not grow.
+struct BootTrace {
+    enabled: bool,
+    started: Instant,
+}
+
+impl BootTrace {
+    fn new(enabled: bool, started: Instant) -> Self {
+        BootTrace { enabled, started }
+    }
+
+    /// Record that `phase` has finished, in milliseconds since rinit started.
+    fn mark(&self, phase: &str) {
+        if self.enabled {
+            rlog!(
+                "boot trace: {phase} at {}ms",
+                self.started.elapsed().as_millis()
+            );
+        }
+    }
+}
+
 /// Run the boot sequence and main loop. Returns `Ok` on a clean shutdown.
 ///
 /// # Errors
@@ -86,21 +113,26 @@ pub async fn run(cfg: Config) -> Result<(), RuntimeError> {
     // uptime when the first service started (the number the plan asks for) and
     // rinit's own share of it.
     let started = std::time::Instant::now();
+    let trace = BootTrace::new(cfg.boot_trace, started);
 
     if cfg.skip_mounts {
         rlog!("dev mode: skipping first-wave mounts");
+        trace.mark("mounts skipped");
     } else {
         report_mounts().await?;
+        trace.mark("first-wave mounts done");
         // Plan §1.3(9): the second wave, `/etc/fstab`, after the first - it needs
         // `/proc` for the command line that can veto it, and it is the reason the
         // first wave has to be complete before anything else runs.
         report_fstab(&cfg).await?;
+        trace.mark("second-wave mounts done");
     }
 
     // Plan §7.3: the hierarchy is brought up once, here, before any unit can
     // start - and after the mount that provides it. An unusable hierarchy is a
     // warning inside `prepare`, never a reason not to boot.
     let cgroup = crate::cgroup::prepare(cfg.skip_mounts, cfg.cgroup_root.clone());
+    trace.mark("cgroup prepared");
 
     // Install signal handlers BEFORE starting anything so no SIGCHLD is lost,
     // and make the ignore set explicit (plan §7.1).
@@ -110,6 +142,7 @@ pub async fn run(cfg: Config) -> Result<(), RuntimeError> {
         }
     }
     let mut signals = SignalSet::new(&Signal::ALL).map_err(RuntimeError::from)?;
+    trace.mark("signals installed");
 
     let mut services = ServiceSet::new();
 
@@ -124,6 +157,7 @@ pub async fn run(cfg: Config) -> Result<(), RuntimeError> {
         if let Some(path) = &cfg.log_file {
             logs.persist_to(path, cfg.log_max_bytes, cfg.log_keep).await;
         }
+        trace.mark("log sink ready");
         // Plan §7.9: the sockets rinit holds for units that asked to be started
         // by a connection rather than at boot.
         let mut activation = Activated::disabled();
@@ -131,12 +165,15 @@ pub async fn run(cfg: Config) -> Result<(), RuntimeError> {
         // the first level is ready to queue and a bind failure is already a
         // failed unit rather than a surprise during the boot.
         let plan = manager::announce_plan(&cfg.unit_dir, &cfg.default_target).await?;
+        trace.mark("unit plan loaded");
         let mut manager = prepare_units(&plan, cgroup, &mut activation);
-        let boot = Boot::new(plan, started);
+        trace.mark("units prepared");
+        let boot = Boot::new(plan, started, cfg.boot_trace);
         // The control socket is bound after the mounts, so `/run` exists
         // (plan §1.3(10)); a failure to bind it is only a warning. It is
         // available during boot for reads and power requests.
         let mut control = ControlServer::bind(cfg.skip_mounts);
+        trace.mark("control socket ready");
         // Plan §7.5: armed before the first level, and fed by the same loop that
         // advances boot. A wedged loop therefore still stops feeding; a slow but
         // healthy level does not.
@@ -145,11 +182,13 @@ pub async fn run(cfg: Config) -> Result<(), RuntimeError> {
             cfg.watchdog_device.clone(),
             cfg.watchdog_timeout_sec,
         );
+        trace.mark("watchdog prepared");
         let mut supervised = Supervised {
             notify: &mut notify,
             control: &mut control,
             logs: &logs,
         };
+        trace.mark("supervisor starting");
         let shutdown = supervise(
             &cfg,
             &mut signals,
@@ -380,12 +419,15 @@ struct Boot {
     started_units: usize,
     first_service_uptime_ms: Option<u64>,
     started_at: Instant,
+    /// Whether `--boot-trace` is on, so the first service's rinit-relative
+    /// time is reported alongside its kernel-uptime time.
+    trace: bool,
     complete: bool,
     timed_out: bool,
 }
 
 impl Boot {
-    fn new(plan: manager::BootPlan, started_at: Instant) -> Self {
+    fn new(plan: manager::BootPlan, started_at: Instant, trace: bool) -> Self {
         let planned = plan.levels.iter().flatten().cloned().collect();
         Boot {
             plan,
@@ -398,6 +440,7 @@ impl Boot {
             started_units: 0,
             first_service_uptime_ms: None,
             started_at,
+            trace,
             complete: false,
             timed_out: false,
         }
@@ -416,6 +459,12 @@ impl Boot {
             self.started_units += 1;
             if self.first_service_uptime_ms.is_none() {
                 self.first_service_uptime_ms = rinit_runtime::time::uptime_ms();
+                if self.trace {
+                    rlog!(
+                        "boot trace: first service spawned at {}ms",
+                        self.started_at.elapsed().as_millis()
+                    );
+                }
             }
         }
     }
@@ -474,6 +523,13 @@ impl Boot {
             self.level,
             entries.len()
         );
+        if self.trace {
+            rlog!(
+                "boot trace: level {} starting at {}ms",
+                self.level,
+                self.started_at.elapsed().as_millis()
+            );
+        }
 
         let mut pending = BTreeSet::new();
         for (name, _kind) in entries {
@@ -574,6 +630,13 @@ impl Boot {
         }
         if !failed.is_empty() {
             rlog!("level {} failed: {} failed", self.level, failed.join(", "));
+        }
+        if self.trace {
+            rlog!(
+                "boot trace: level {} reached at {}ms",
+                self.level,
+                self.started_at.elapsed().as_millis()
+            );
         }
     }
 
@@ -3853,7 +3916,11 @@ mod tests {
             warnings: Vec::new(),
             templates: BTreeMap::new(),
         };
-        let mut boot = Boot::new(plan, Instant::now() - BOOT_TIMEOUT - Duration::from_secs(1));
+        let mut boot = Boot::new(
+            plan,
+            Instant::now() - BOOT_TIMEOUT - Duration::from_secs(1),
+            false,
+        );
         let mut manager = UnitManager::new();
         let mut starts = StartCoordinator::default();
 

@@ -708,6 +708,7 @@ rinit [OPTIONS] [-- <SERVICE> [ARGS...]]
   -h, --help                 Show help
   -V, --version              Show version
       --dev                  Skip mounts; do not reboot (host/smoke testing)
+      --boot-trace           Log each boot phase's elapsed time
       --units <DIR>          Unit directory (default: /etc/rinit/units)
       --default <TARGET>     Boot target (default: multi-user.target)
       --cgroup-root <DIR>    cgroup v2 hierarchy for unit limits
@@ -730,6 +731,11 @@ rinit [OPTIONS] [-- <SERVICE> [ARGS...]]
 
 没有 `--test-service` 时，rinit 启动单元目录。`--test-service`（以及环境变量
 `RINIT_TEST_SERVICE`）是绕过它的 bring-up 逃生门；客户机从不设置它。
+
+`--boot-trace` 为每个启动阶段各打一行——第一波挂载、fstab、cgroup、信号安装、
+日志落盘、单元计划、单元准备、控制 socket、watchdog、首个服务以及进入监管循环——
+每行带 rinit 启动以来经过的毫秒数。默认关闭，所以板子的串口日志不会变长；正常的
+`boot timing:` 行保持不变。
 
 `--cgroup-root` 是为把层次结构挂在别处的系统准备的，同时也是宿主测试用的接缝：
 指向一个普通文件目录时，整条 §7.3 路径——创建、写入、放置、读回——不需要 root、
