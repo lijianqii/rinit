@@ -657,6 +657,38 @@ fn dhcp_command(options: &Options, args: &[String]) -> ExitCode {
     )
 }
 
+/// How often `wait-online` asks `rnetd` for status.
+///
+/// `device.target` orders after `network-online.service`, so this sleep is on
+/// the boot critical path. 100 ms bounds the extra latency while costing at
+/// most ten small local-socket round trips per second until the timeout.
+const WAIT_ONLINE_POLL: Duration = Duration::from_millis(100);
+
+/// Whether the configured online policy holds for one status snapshot.
+fn online_ready(config: &Config, groups: &[Vec<(String, String)>]) -> bool {
+    let eligible: Vec<&Interface> = config
+        .interfaces
+        .iter()
+        .filter(|iface| iface.wait_online_enabled(&config.global))
+        .collect();
+    if eligible.is_empty() {
+        return true;
+    }
+    let online = eligible
+        .iter()
+        .filter(|iface| group_value(groups, &iface.name, "online") == Some("yes"))
+        .count();
+    let missing_required = eligible.iter().any(|iface| {
+        iface.required && group_value(groups, &iface.name, "state") == Some("missing")
+    });
+    let ready = match config.global.wait_online {
+        WaitOnline::Any => online > 0,
+        WaitOnline::All => online == eligible.len(),
+        WaitOnline::None => true,
+    };
+    ready && !missing_required
+}
+
 fn wait_online(options: &Options, args: &[String]) -> ExitCode {
     let config = match config::load_effective(&options.config) {
         Ok(config) => config,
@@ -693,7 +725,7 @@ fn wait_online(options: &Options, args: &[String]) -> ExitCode {
                     eprintln!("rncli: wait-online timed out after {timeout}s: {error}");
                     return ExitCode::from(1);
                 }
-                std::thread::sleep(Duration::from_millis(500));
+                std::thread::sleep(WAIT_ONLINE_POLL);
                 continue;
             }
         };
@@ -702,38 +734,18 @@ fn wait_online(options: &Options, args: &[String]) -> ExitCode {
                 eprintln!("rncli: {}: wait-online timed out", response.message);
                 return ExitCode::from(response.code.clamp(1, 3) as u8);
             }
-            std::thread::sleep(Duration::from_millis(500));
+            std::thread::sleep(WAIT_ONLINE_POLL);
             continue;
         }
         let groups = group_fields(&response.fields);
-        let eligible: Vec<&Interface> = config
-            .interfaces
-            .iter()
-            .filter(|iface| iface.wait_online_enabled(&config.global))
-            .collect();
-        if eligible.is_empty() {
-            return ExitCode::SUCCESS;
-        }
-        let online = eligible
-            .iter()
-            .filter(|iface| group_value(&groups, &iface.name, "online") == Some("yes"))
-            .count();
-        let missing_required = eligible.iter().any(|iface| {
-            iface.required && group_value(&groups, &iface.name, "state") == Some("missing")
-        });
-        let ready = match config.global.wait_online {
-            WaitOnline::Any => online > 0,
-            WaitOnline::All => online == eligible.len(),
-            WaitOnline::None => true,
-        };
-        if ready && !missing_required {
+        if online_ready(&config, &groups) {
             return ExitCode::SUCCESS;
         }
         if Instant::now() >= deadline {
             eprintln!("rncli: wait-online timed out after {timeout}s");
             return ExitCode::from(1);
         }
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(WAIT_ONLINE_POLL);
     }
 }
 
@@ -962,6 +974,52 @@ mod tests {
         assert!(!dropin.exists());
         server.join().expect("server");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn wait_online_ready_follows_the_global_policy() {
+        let mut config = Config::default();
+        let mut eth0 = Interface::new("eth0".to_string(), InterfaceKind::Ethernet);
+        eth0.enabled = true;
+        let mut eth1 = Interface::new("eth1".to_string(), InterfaceKind::Ethernet);
+        eth1.enabled = true;
+        config.interfaces = vec![eth0, eth1];
+        let groups = group_fields(&[
+            ("iface".to_string(), "eth0".to_string()),
+            ("state".to_string(), "up".to_string()),
+            ("online".to_string(), "yes".to_string()),
+            ("iface".to_string(), "eth1".to_string()),
+            ("state".to_string(), "up".to_string()),
+            ("online".to_string(), "no".to_string()),
+        ]);
+
+        config.global.wait_online = WaitOnline::Any;
+        assert!(online_ready(&config, &groups));
+        config.global.wait_online = WaitOnline::All;
+        assert!(!online_ready(&config, &groups));
+        config.global.wait_online = WaitOnline::None;
+        assert!(online_ready(&config, &groups));
+    }
+
+    #[test]
+    fn a_missing_required_interface_is_not_ready_even_when_another_is_online() {
+        let mut config = Config::default();
+        let mut eth0 = Interface::new("eth0".to_string(), InterfaceKind::Ethernet);
+        eth0.enabled = true;
+        let mut eth1 = Interface::new("eth1".to_string(), InterfaceKind::Ethernet);
+        eth1.enabled = true;
+        eth1.required = true;
+        config.interfaces = vec![eth0, eth1];
+        config.global.wait_online = WaitOnline::Any;
+        let groups = group_fields(&[
+            ("iface".to_string(), "eth0".to_string()),
+            ("state".to_string(), "up".to_string()),
+            ("online".to_string(), "yes".to_string()),
+            ("iface".to_string(), "eth1".to_string()),
+            ("state".to_string(), "missing".to_string()),
+            ("online".to_string(), "no".to_string()),
+        ]);
+        assert!(!online_ready(&config, &groups));
     }
 
     #[test]
